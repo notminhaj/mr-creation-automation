@@ -1,0 +1,118 @@
+Future Direction: Automate MR Description on GitHub
+=====================================================
+
+CONTEXT
+-------
+Today generate_mr.py is a local CLI: a developer pushes their branch, runs the
+script, copies the output, opens a PR on GitHub, and pastes the description
+into the PR body. This works but has friction:
+
+- Every developer must install Python, dependencies, and configure their own
+  OPENAI_API_KEY.
+- It's a manual step that's easy to skip — PRs end up with empty or
+  low-quality descriptions.
+- There's no central control over the prompt, model, or template version.
+
+The natural next step is to move generation server-side on GitHub so it runs
+automatically when a PR is opened. The developer just pushes and opens a PR —
+the description gets filled in for them within seconds.
+
+
+RECOMMENDED APPROACH: GitHub Actions workflow
+---------------------------------------------
+Use a GitHub Actions workflow triggered on pull_request events. The workflow
+checks out the repo, runs a CI-friendly version of the script, and uses the
+GitHub API to write the generated text into the PR body.
+
+Why this is the right level of investment:
+- No new infrastructure to host or maintain (Actions is built-in).
+- Secrets (OPENAI_API_KEY) live once in repo/org settings, not on every
+  developer's laptop.
+- Works for every contributor automatically — no install step.
+- The prompt and template are versioned in the repo and apply uniformly.
+
+A GitHub App would be more polished (cross-repo, marketplace-ready) but adds
+hosting, auth, and distribution complexity. Defer until multiple repos/orgs
+need it.
+
+
+IMPLEMENTATION OUTLINE
+----------------------
+
+1. Make the script CI-friendly  (file: generate_mr.py)
+   - Accept base and head branches from CLI flags or env vars
+     (GITHUB_BASE_REF, GITHUB_HEAD_REF) so the workflow can pass them in.
+   - Make clipboard copy optional and silently skipped in headless CI
+     (--no-clipboard already supported — just verify).
+   - Add a --output-file PATH flag so the workflow can capture the result to
+     a file for the next step.
+
+2. Add the workflow
+   New file: .github/workflows/generate-mr-description.yml
+
+   Trigger: pull_request with types [opened] (optionally reopened). Skip
+   synchronize so we don't overwrite a human-edited body on every push.
+
+   Steps:
+   a. actions/checkout@v4 with fetch-depth: 0 (full history needed for diff).
+   b. actions/setup-python@v5.
+   c. pip install -r requirements.txt (consider removing pyperclip from CI
+      deps — it's local-only).
+   d. Run the script:
+        python generate_mr.py \
+          --base "${{ github.event.pull_request.base.ref }}" \
+          --no-clipboard \
+          --output-file mr_body.md
+      With OPENAI_API_KEY from secrets.OPENAI_API_KEY.
+   e. Update the PR body using the GitHub CLI (preinstalled on runners):
+        gh pr edit ${{ github.event.pull_request.number }} \
+          --body-file mr_body.md
+      With GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}.
+
+3. Don't clobber human edits
+   - Simple: only run on "opened" (body is empty/template at that point).
+   - Safer: read current body via `gh pr view --json body`, compare against
+     the template, skip update if it differs.
+   Start with the simple option.
+
+4. Secrets and permissions
+   - Add OPENAI_API_KEY to repo secrets
+     (Settings → Secrets and variables → Actions).
+   - Workflow needs permissions: pull-requests: write to edit the PR body.
+   - GITHUB_TOKEN is provided automatically.
+
+
+CRITICAL FILES
+--------------
+- generate_mr.py — add --output-file flag, confirm --no-clipboard works in
+  headless CI.
+- requirements.txt — consider splitting pyperclip into a local-only extra.
+- .github/workflows/generate-mr-description.yml — new file.
+- README.md — document the new automated flow and how to disable it for a
+  specific PR (e.g., add a label).
+
+
+VERIFICATION
+------------
+1. Open a draft PR on a test branch with a few commits and a meaningful diff.
+2. Confirm the workflow runs in the Actions tab and succeeds.
+3. Confirm the PR body is replaced with the generated description within
+   ~30 seconds.
+4. Open a second PR where you manually fill in the description first →
+   confirm it is NOT overwritten (once the safer body-check option is added).
+5. Open a PR with a Jira key in the branch name
+   (e.g., feature/ABC-123-foo) but not in commits → confirm the Jira link
+   is generated.
+6. Open a PR with an empty diff → confirm the workflow exits gracefully
+   without erroring the PR.
+
+
+FUTURE ENHANCEMENTS (post-MVP)
+------------------------------
+- React to a /regenerate PR comment to re-run the description on demand.
+- Post the description as a PR comment instead of body, for review before
+  applying.
+- Support multiple templates (bug fix vs. feature vs. refactor) chosen by
+  branch prefix.
+- Package as a reusable GitHub Action so other repos can adopt it with one
+  line of YAML.

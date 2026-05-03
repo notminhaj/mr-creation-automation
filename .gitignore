@@ -1,0 +1,16 @@
+# Secrets
+.env
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Virtual environments
+auto-mr/
+venv/
+.venv/
+env/
+
+# IDE / local
+.claude/settings.local.json
